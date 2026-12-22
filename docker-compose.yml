@@ -1,0 +1,103 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: equipops-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-equipops}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-equipops}
+      POSTGRES_DB: ${POSTGRES_DB:-equipops}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init_db.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-equipops} -d ${POSTGRES_DB:-equipops}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: equipops-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Full-stack containers (start with: docker compose --profile app up --build -d)
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: equipops-backend
+    profiles: ["app"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-equipops}:${POSTGRES_PASSWORD:-equipops}@postgres:5432/${POSTGRES_DB:-equipops}
+      REDIS_URL: redis://redis:6379/0
+      LLM_MODE: ${LLM_MODE:-auto}
+      LLM_MAIN_BASE_URL: ${LLM_MAIN_BASE_URL:-https://api.deepseek.com/v1}
+      LLM_MAIN_API_KEY: ${LLM_MAIN_API_KEY:-}
+      LLM_MAIN_MODEL: ${LLM_MAIN_MODEL:-deepseek-chat}
+      LLM_FAST_BASE_URL: ${LLM_FAST_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      LLM_FAST_API_KEY: ${LLM_FAST_API_KEY:-}
+      LLM_FAST_MODEL: ${LLM_FAST_MODEL:-qwen-turbo}
+      APPROVAL_TOKEN_SECRET: ${APPROVAL_TOKEN_SECRET:-change-me-in-production-equipops-secret}
+      RAG_REPO_PATH: /app/rag_repo
+      TRACE_SQLITE_PATH: /app/data/cache/traces.db
+      LANGFUSE_HOST: ${DOCKER_LANGFUSE_HOST:-http://langfuse:3000}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend_cache:/app/data/cache
+      - ${RAG_REPO_PATH:-./data}:/app/rag_repo:ro
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: equipops-frontend
+    profiles: ["app"]
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+  # Langfuse observability (start with: docker compose --profile observability up -d)
+  langfuse:
+    image: langfuse/langfuse:2
+    container_name: equipops-langfuse
+    profiles: ["observability"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-equipops}:${POSTGRES_PASSWORD:-equipops}@postgres:5432/${POSTGRES_DB:-equipops}?schema=langfuse
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-change-me-nextauth-secret}
+      SALT: ${LANGFUSE_SALT:-change-me-salt}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      NEXTAUTH_URL: http://localhost:3000
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_cache:
